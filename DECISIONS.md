@@ -11,10 +11,16 @@ I chose Decimal (NUMERIC(15, 2) in PostgreSQL) to store monetary amounts accurat
 
 ## Primary keys and seed data
 
-Chosen: `SERIAL` ids.
+Chosen: Auto-incrementing integer (SERIAL / autoincrement()).
 
-<!-- OWNER: what happens on the first insert after the seed, and how you
-handled it -->
+I chose this type because sequential numeric IDs are compact, fast to index, easy to read during debugging, and keep foreign key relationships simple across tables.
+
+**Issue & Diagnosis:** When testing a new row insertion via psql, PostgreSQL threw the error: duplicate key value violates unique constraint "transactions_pkey" with the detail Key (id)=(2) already exists. Checking the seed data migration, I found that 
+explicit id values had been manually inserted, leaving PostgreSQL's internal sequences behind the actual records in the tables.
+
+**Resolution & Outcome:** To fix this, I created a custom migration using SELECT setval(pg_get_serial_sequence(...), (SELECT MAX(id) FROM ...)) to sync each table's sequence with its highest existing ID. After applying the fix, a test INSERT succeeded and properly received id = 71.
+
+**Limitation:** If a table is empty, MAX(id) returns NULL. When setval receives NULL, it leaves the sequence untouched, so a brand-new empty table still cleanly starts at id = 1 (which I verified using a temporary table). If rows existed previously and were deleted, the sequence simply remains at its higher value, which only leaves harmless gaps in IDs without causing any errors.
 
 ## Balance and available
 
