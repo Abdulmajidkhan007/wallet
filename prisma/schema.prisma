@@ -39,6 +39,8 @@ model Transaction {
   parent        Transaction?      @relation("parent", fields: [parentId], references: [id])
   children      Transaction[]     @relation("parent")
 
+  @@index([accountFromId])
+  @@index([accountToId])
   @@map("transactions")
 }
 
