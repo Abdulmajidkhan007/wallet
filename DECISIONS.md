@@ -26,10 +26,32 @@ explicit id values had been manually inserted, leaving PostgreSQL's internal seq
 
 ## Balance and available
 
-Chosen: _not decided yet_
+**Chosen:** Dynamic calculation from the `transactions` table rather than storing mutable balance columns, with separate rules for **ledger balance** (`balance`) and **spendable balance** (`available`). Each account's balance is calculated strictly in its own currency (for example, account `101` is in USD, and balances across different currencies are never combined).
 
-<!-- OWNER: which transactions count towards balance and towards available
-(statuses, holds, parent_id), with an example from the data -->
+**Transaction Impact Rules:**
+
+| Transaction Case | `balance` | `available` | Reason |
+| :--- | :---: | :---: | :--- |
+| `COMPLETED` incoming (`account_to`) | `+` | `+` | Funds have settled into the account (includes external deposits where `account_from` is `NULL`). |
+| `COMPLETED` outgoing (`account_from`) | `-` | `-` | Funds have left the account (includes external withdrawals where `account_to` is `NULL`). |
+| `HELD` with no child transaction | `0` | `-` | Funds have not left the ledger yet, but are reserved and cannot be spent. |
+| `HELD` with a child transaction | `0` | `0` | Already settled or canceled by its child transaction; counting it would double-deduct funds. |
+| `FAILED` | `0` | `0` | Transaction did not succeed; no funds moved or remained held. |
+
+**Why Parented Holds Are Excluded (`#4 → #5`):**
+In chain `#4` (`HELD 45.67`) → `#5` (`COMPLETED 45.67`), `#5` is the settled child of `#4`. If both rows were deducted, `45.67` would be subtracted twice (`91.34`). Once a `HELD` transaction has a child row, the hold is resolved and only the resulting child transaction affects balances.
+
+**How Parent–Child Chains (`parent_id`) Work (Examples from Seed Data):**
+* **Full capture (`#4 HELD 45.67` → `#5 COMPLETED 45.67`):** The reserved amount is fully settled into the recipient's account.
+* **Partial capture (`#23 HELD 80.00` → `#24 COMPLETED 64.50`):** Only `64.50` is deducted; the remaining `15.50` is automatically released back into the sender's `available` balance.
+* **Void / release (`#25 HELD 25.00` → `#26 FAILED 25.00`):** The hold fails and is canceled; `25.00` is never deducted and returns to `available`.
+* **Partial refunds (`#8 COMPLETED 199.99` → `#9 (50.00)`, `#13 (49.99)`, `#21 (100.00) COMPLETED`):** Refunds are recorded as reverse `COMPLETED` transactions referencing `#8` via `parent_id`, returning `199.99` across three transactions without mutating history.
+* **Hold → Capture → Full refund (`#60 HELD` → `#61 COMPLETED` → `#62 COMPLETED`):** Demonstrates the full lifecycle where funds are first reserved, then captured, and later refunded in reverse.
+
+**Concrete Account Example (`account_id = 101`):**
+* **Ledger `balance`:** `8276.14` (incoming `COMPLETED`, including external deposits `#2`, `#3`, `#12` with `account_from = NULL`) `- 2552.46` (outgoing `COMPLETED`, including external withdrawal `#10` with `account_to = NULL`) `= 5723.68` (verified manually against the raw query rows).
+* **Open `HELD` amount:** `300.00` (the single open hold `#22` dated `2026-03-05` with no child transaction).
+* **`available` balance:** `5723.68 - 300.00 = 5423.68`.
 
 ## Monthly stats
 
