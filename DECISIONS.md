@@ -15,12 +15,14 @@ Chosen: Auto-incrementing integer (SERIAL / autoincrement()).
 
 I chose this type because sequential numeric IDs are compact, fast to index, easy to read during debugging, and keep foreign key relationships simple across tables.
 
-**Issue & Diagnosis:** When testing a new row insertion via psql, PostgreSQL threw the error: duplicate key value violates unique constraint "transactions_pkey" with the detail Key (id)=(2) already exists. Checking the seed data migration, I found that 
+**Issue & Diagnosis:** When testing a new row insertion via psql, PostgreSQL threw the error: duplicate key value violates unique constraint "transactions_pkey" with the detail Key (id)=(2) already exists. Checking the seed data migration, I found that
 explicit id values had been manually inserted, leaving PostgreSQL's internal sequences behind the actual records in the tables.
 
 **Resolution & Outcome:** To fix this, I created a custom migration using SELECT setval(pg_get_serial_sequence(...), (SELECT MAX(id) FROM ...)) to sync each table's sequence with its highest existing ID. After applying the fix, a test INSERT succeeded and properly received id = 71.
 
 **Limitation:** If a table is empty, MAX(id) returns NULL. When setval receives NULL, it leaves the sequence untouched, so a brand-new empty table still cleanly starts at id = 1 (which I verified using a temporary table). If rows existed previously and were deleted, the sequence simply remains at its higher value, which only leaves harmless gaps in IDs without causing any errors.
+
+**Foreign keys:** I configured `ON DELETE RESTRICT` on the `transactions` foreign keys (`account_from`, `account_to`, and `parent_id`). By default, optional relations used `ON DELETE SET NULL`, which would turn account references into `NULL` if an account were deleted—erasing where funds came from or went and breaking the financial audit trail. Choosing `RESTRICT` prevents deleting any account with existing transactions or a parent transaction that still has child transactions. I verified this in `psql` by attempting to delete account `1001`, which PostgreSQL blocked with a foreign key constraint violation (`transactions_account_to_fkey`). Therefore, account deletion in the application must be handled via soft delete (marking the account as closed or inactive and anonymizing personal user data like their name) while keeping the transaction records intact.
 
 ## Balance and available
 
