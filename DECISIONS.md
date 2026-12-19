@@ -5,9 +5,9 @@ Why this project is built the way it is, in the owner's own words. Each
 
 ## Money type
 
-Chosen: amount is Decimal / NUMERIC(15, 2)
+Chosen: amount is Decimal / NUMERIC(15, 2), serialized as a fixed 2-decimal string in GraphQL.
 
-I chose Decimal (NUMERIC(15, 2) in PostgreSQL) to store monetary amounts accurately. Unlike binary floating-point types (Float / DOUBLE PRECISION), which cause rounding inaccuracies like 0.1 + 0.2 = 0.30000000000000004, NUMERIC stores exact decimal values without precision loss. Using Float is risky for financial data because tiny rounding errors can accumulate and cause account balance discrepancies. I picked (15, 2) to support up to 13 digits before the decimal point (up to trillions) and 2 decimal places for cents. However, a risk of this precision is that PostgreSQL silently rounds values with more than 2 decimal places (such as 1.005 becoming 1.01), so the application will validate and reject extra decimal digits before saving. Additionally, a database CHECK (amount > 0) constraint blocks non-positive amounts. (The GraphQL return format will be documented after finalizing the scalar type.)
+I chose Decimal (NUMERIC(15, 2) in PostgreSQL) to store monetary amounts accurately. Unlike binary floating-point types (Float / DOUBLE PRECISION), which cause rounding inaccuracies like 0.1 + 0.2 = 0.30000000000000004, NUMERIC stores exact decimal values without precision loss. Using Float is risky for financial data because tiny rounding errors can accumulate and cause account balance discrepancies. I picked (15, 2) to support up to 13 digits before the decimal point (up to trillions) and 2 decimal places for cents. However, a risk of this precision is that PostgreSQL silently rounds values with more than 2 decimal places (such as 1.005 becoming 1.01), so the application would validate and reject extra decimal digits at the input layer when mutations are implemented. Additionally, a database CHECK (amount > 0) constraint blocks non-positive amounts. In the GraphQL API, a custom `Decimal` scalar serializes `Prisma.Decimal` values as 2-decimal strings (e.g., `"5723.68"`) rather than JavaScript `number` / `Float` so floating-point precision is never lost in transit.
 
 ## Primary keys and seed data
 
@@ -30,76 +30,72 @@ explicit id values had been manually inserted, leaving PostgreSQL's internal seq
 
 **Transaction Impact Rules:**
 
-| Transaction Case | `balance` | `available` | Reason |
-| :--- | :---: | :---: | :--- |
-| `COMPLETED` incoming (`account_to`) | `+` | `+` | Funds have settled into the account (includes external deposits where `account_from` is `NULL`). |
-| `COMPLETED` outgoing (`account_from`) | `-` | `-` | Funds have left the account (includes external withdrawals where `account_to` is `NULL`). |
-| `HELD` with no child transaction | `0` | `-` | Funds have not left the ledger yet, but are reserved and cannot be spent. |
-| `HELD` with a child transaction | `0` | `0` | Already settled or canceled by its child transaction; counting it would double-deduct funds. |
-| `FAILED` | `0` | `0` | Transaction did not succeed; no funds moved or remained held. |
+| Transaction Case                      | `balance` | `available` | Reason                                                                                           |
+| :------------------------------------ | :-------: | :---------: | :----------------------------------------------------------------------------------------------- |
+| `COMPLETED` incoming (`account_to`)   |    `+`    |     `+`     | Funds have settled into the account (includes external deposits where `account_from` is `NULL`). |
+| `COMPLETED` outgoing (`account_from`) |    `-`    |     `-`     | Funds have left the account (includes external withdrawals where `account_to` is `NULL`).        |
+| `HELD` with no child transaction      |    `0`    |     `-`     | Funds have not left the ledger yet, but are reserved and cannot be spent.                        |
+| `HELD` with a child transaction       |    `0`    |     `0`     | Already settled or canceled by its child transaction; counting it would double-deduct funds.     |
+| `FAILED`                              |    `0`    |     `0`     | Transaction did not succeed; no funds moved or remained held.                                    |
 
 **Why Parented Holds Are Excluded (`#4 → #5`):**
 In chain `#4` (`HELD 45.67`) → `#5` (`COMPLETED 45.67`), `#5` is the settled child of `#4`. If both rows were deducted, `45.67` would be subtracted twice (`91.34`). Once a `HELD` transaction has a child row, the hold is resolved and only the resulting child transaction affects balances.
 
 **How Parent–Child Chains (`parent_id`) Work (Examples from Seed Data):**
-* **Full capture (`#4 HELD 45.67` → `#5 COMPLETED 45.67`):** The reserved amount is fully settled into the recipient's account.
-* **Partial capture (`#23 HELD 80.00` → `#24 COMPLETED 64.50`):** Only `64.50` is deducted; the remaining `15.50` is automatically released back into the sender's `available` balance.
-* **Void / release (`#25 HELD 25.00` → `#26 FAILED 25.00`):** The hold fails and is canceled; `25.00` is never deducted and returns to `available`.
-* **Partial refunds (`#8 COMPLETED 199.99` → `#9 (50.00)`, `#13 (49.99)`, `#21 (100.00) COMPLETED`):** Refunds are recorded as reverse `COMPLETED` transactions referencing `#8` via `parent_id`, returning `199.99` across three transactions without mutating history.
-* **Hold → Capture → Full refund (`#60 HELD` → `#61 COMPLETED` → `#62 COMPLETED`):** Demonstrates the full lifecycle where funds are first reserved, then captured, and later refunded in reverse.
+
+- **Full capture (`#4 HELD 45.67` → `#5 COMPLETED 45.67`):** The reserved amount is fully settled into the recipient's account.
+- **Partial capture (`#23 HELD 80.00` → `#24 COMPLETED 64.50`):** Only `64.50` is deducted; the remaining `15.50` is automatically released back into the sender's `available` balance.
+- **Void / release (`#25 HELD 25.00` → `#26 FAILED 25.00`):** The hold fails and is canceled; `25.00` is never deducted and returns to `available`.
+- **Partial refunds (`#8 COMPLETED 199.99` → `#9 (50.00)`, `#13 (49.99)`, `#21 (100.00) COMPLETED`):** Refunds are recorded as reverse `COMPLETED` transactions referencing `#8` via `parent_id`, returning `199.99` across three transactions without mutating history.
+- **Hold → Capture → Full refund (`#60 HELD` → `#61 COMPLETED` → `#62 COMPLETED`):** Demonstrates the full lifecycle where funds are first reserved, then captured, and later refunded in reverse.
 
 **Concrete Account Example (`account_id = 101`):**
-* **Ledger `balance`:** `8276.14` (incoming `COMPLETED`, including external deposits `#2`, `#3`, `#12` with `account_from = NULL`) `- 2552.46` (outgoing `COMPLETED`, including external withdrawal `#10` with `account_to = NULL`) `= 5723.68` (verified manually against the raw query rows).
-* **Open `HELD` amount:** `300.00` (the single open hold `#22` dated `2026-03-05` with no child transaction).
-* **`available` balance:** `5723.68 - 300.00 = 5423.68`.
+
+- **Ledger `balance`:** `8276.14` (incoming `COMPLETED`, including external deposits `#2`, `#3`, `#12` with `account_from = NULL`) `- 2552.46` (outgoing `COMPLETED`, including external withdrawal `#10` with `account_to = NULL`) `= 5723.68` (verified manually against the raw query rows).
+- **Open `HELD` amount:** `300.00` (the single open hold `#22` dated `2026-03-05` with no child transaction).
+- **`available` balance:** `5723.68 - 300.00 = 5423.68`.
 
 ## Monthly stats
 
-Chosen: _not decided yet_
+Chosen: Planned design — monthly aggregation in UTC per currency, excluding internal own-account transfers and netting refunds against their original direction.
 
-<!-- OWNER: how months are cut (time zone), what counts as income and
-expense (own-account transfers, refunds, chargebacks), and what you do about
-accounts in different currencies -->
+**Planned Design:** Months would be bucketed using `DATE_TRUNC('month', created_at AT TIME ZONE 'UTC')` so boundaries remain consistent across time zones and match the `TIMESTAMPTZ` timestamps stored in UTC. Only `COMPLETED` transactions would be included. Incoming external deposits and payments from other users count as income, while outgoing withdrawals and payments to other users count as expense; transfers between accounts owned by the same user (`user_id` identical on both accounts) would be excluded from personal income/expense totals to avoid double-counting. Refunds (`parent_id` pointing to a `COMPLETED` transaction in reverse) would subtract from the original category rather than inflating both income and expense. Stats would be grouped strictly per currency without cross-currency conversion.
 
 ## Mutations and concurrency
 
-Chosen: _not decided yet_
+Chosen: Planned design — database-level row locking (`SELECT ... FOR UPDATE`) inside an atomic Prisma interactive transaction (`$transaction`).
 
-<!-- OWNER: what stops two concurrent withdrawals or transfers from
-overdrawing an account when the app runs in two replicas -->
+**Planned Design:** Because the application runs across multiple replicas behind a reverse proxy, in-memory locks cannot prevent race conditions when two concurrent requests attempt to spend from the same account. Inside a database transaction, the service would lock the involved `Account` rows using `SELECT ... FOR UPDATE` in ascending `id` order—consistent lock ordering prevents deadlocks when two users transfer funds to each other simultaneously. While locked, the service would compute the current `available` balance (`COMPLETED` net minus open `HELD` rows) and reject the mutation if `available < amount`. Furthermore, an `idempotency_key` column with a unique constraint would prevent duplicate charges if a client retries a timed-out request.
 
 ## Nested data in GraphQL
 
-Chosen: _not decided yet_
+Chosen: Field-level lazy loading via `@ResolveField` on `User` and `Account`.
 
-<!-- OWNER: how user -> accounts -> transactions / monthlyStats are loaded,
-and what queries hit the database for the README query (without
-transactions) -->
+Each nested field (`User.accounts`, `Account.transactions`, `Account.balance`, and `Account.available`) is implemented as a separate `@ResolveField` method so queries only execute database calls for fields the client actually requests. For the README query (`user(id: 1)` fetching `accounts` with `balance` and `available`, without `transactions`), 10 SQL queries hit PostgreSQL: 1 query to load the user (`users`), 1 query to load their 4 accounts (`accounts`), and 2 SQL queries per account (`balance` and `available`, `4 × 2 = 8` queries). If `transactions` were also requested across many accounts, this pattern would cause an N+1 query problem, which would be solved by batching lookups per parent ID using `DataLoader`.
 
 ## Database initialization
 
-Chosen: _not decided yet_
+Chosen: Migrations run automatically on container startup before the Node.js process starts; for multi-replica deployments, a dedicated one-shot init/migrate container (`service_completed_successfully`) is required.
 
-<!-- OWNER: how and where migrations run, what happens when two replicas
-start at the same time, and how you would make them run exactly once -->
+Currently, Prisma migrations execute during container startup prior to launching the NestJS server (`prisma migrate deploy`). When two app replicas start simultaneously against an unmigrated database, both attempt to acquire PostgreSQL's advisory lock—while Prisma's advisory lock serializes execution so only one applies the SQL, running migrations inside app containers couples startup health checks to schema changes and risks race conditions on custom scripts. To guarantee migrations run strictly once before traffic arrives, `docker-compose.yml` should define a separate one-shot `migrate` service that runs `npx prisma migrate deploy` and exits, with both `app` replicas waiting on `depends_on: { migrate: { condition: service_completed_successfully } }`.
 
 ## Dockerfile
 
-Chosen: _not decided yet_
 
-<!-- OWNER: what ends up in the final image and why; its size and start
-time -->
+Chosen: Single-stage `node:alpine` build image as provided in the template, keeping full build dependencies and Prisma CLI available at runtime.
+
+The image is built in a single stage on `node:alpine`: it installs all dependencies via `npm ci`, copies the source files, compiles TypeScript with `npm run build` into `dist/`, and starts the app via `npm run start:prod`. Because it uses a single stage without pruning `devDependencies` or excluding source/test files (no `.dockerignore` filtering), `node_modules` (including TypeScript, NestJS CLI, and Prisma engines) and raw `.ts` files remain inside the final `1.23GB` image (`306MB` compressed). In a production optimization, a multi-stage build copying only `dist/`, `node_modules` after `npm prune --omit=dev`, and `prisma/` would reduce the image size to around 200–250 MB and speed up container startup by running `node dist/main.js` directly instead of `npm run start:prod`.
+
 
 ## Template conventions
 
-Chosen: _not decided yet_
+Chosen: Selective adoption — kept Prisma migration/client conventions and `DECISIONS.md` ownership rules, while rejecting unsafe financial and over-engineered template skills.
 
-<!-- OWNER: which conventions from .claude/skills you kept, changed or
-removed, and why -->
+Reviewing `.claude/skills/` revealed several intentional anti-patterns that I rejected: `wallet/SKILL.md` recommended plain JS `number` with `Math.round` for money and in-memory `Map` locks instead of database row locks, which would cause precision loss and race conditions across replicas; `nestjs-graphql/SKILL.md` forbade `@ResolveField` in favor of loading all transactions into memory to compute balances in TypeScript; `architecture/SKILL.md` prescribed microservices and CQRS for a small single-database wallet; and `docker/SKILL.md` ran migrations inside every app container on startup. I kept `prisma/SKILL.md` (committing the generated client to `src/generated/prisma` and managing schema/seed via Prisma migrations) and `decisions/SKILL.md` (documenting design rationale in my own words).
+
 
 ## What I delegated
 
-Chosen: _not decided yet_
+Chosen: Manual implementation and verification for schema, SQL, and resolvers; AI assistance used strictly for concept explanations and code/prose review.
 
-<!-- OWNER: what you wrote or decided yourself, what you delegated to a
-tool, and how you checked the result -->
+I disabled GitHub Copilot autocomplete and wrote the Prisma schema changes, custom migrations, SQL queries, TypeScript models, and GraphQL resolvers myself. I used an AI assistant as a tutor to clarify PostgreSQL and NestJS documentation (such as `setval`, `NOT EXISTS`, `FOR UPDATE`, and code-first decorators) and to review my draft English explanations in `DECISIONS.md` for technical accuracy. Every change was verified directly against the running system: checking constraints and balance queries in `psql`, manually calculating expected balances (`5723.68` and `5423.68` for account `101`), and testing GraphQL responses in Apollo Sandbox.
