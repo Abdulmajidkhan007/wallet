@@ -36,22 +36,25 @@ export class AccountsResolver {
 
     return new Prisma.Decimal(result[0]?.balance ?? 0);
   }
-
   @ResolveField(() => Prisma.Decimal)
   async available(@Parent() account: Account): Promise<Prisma.Decimal> {
-    const bal = await this.balance(account);
-
-    const heldResult = await this.prisma.$queryRaw<
-      Array<{ held: Prisma.Decimal | null }>
+    const result = await this.prisma.$queryRaw<
+      Array<{ available: Prisma.Decimal | null }>
     >`
-      SELECT COALESCE(SUM(amount), 0) AS held
+      SELECT COALESCE(SUM(
+        CASE
+          WHEN t.status = 'COMPLETED' AND t.account_to = ${account.id} THEN t.amount
+          WHEN t.status = 'COMPLETED' AND t.account_from = ${account.id} THEN -t.amount
+          WHEN t.status = 'HELD' AND t.account_from = ${account.id}
+               AND NOT EXISTS (SELECT 1 FROM transactions c WHERE c.parent_id = t.id)
+          THEN -t.amount
+        END
+      ), 0) AS available
       FROM transactions t
-      WHERE t.account_from = ${account.id}
-        AND t.status = 'HELD'
-        AND NOT EXISTS (SELECT 1 FROM transactions c WHERE c.parent_id = t.id)
+      WHERE t.status IN ('COMPLETED', 'HELD')
+        AND (t.account_to = ${account.id} OR t.account_from = ${account.id})
     `;
 
-    const held = new Prisma.Decimal(heldResult[0]?.held ?? 0);
-    return bal.minus(held);
+    return new Prisma.Decimal(result[0]?.available ?? 0);
   }
 }
