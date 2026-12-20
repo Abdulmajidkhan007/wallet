@@ -71,9 +71,11 @@ Chosen: Planned design — database-level row locking (`SELECT ... FOR UPDATE`) 
 
 ## Nested data in GraphQL
 
+
 Chosen: Field-level lazy loading via `@ResolveField` on `User` and `Account`.
 
-Each nested field (`User.accounts`, `Account.transactions`, `Account.balance`, and `Account.available`) is implemented as a separate `@ResolveField` method so queries only execute database calls for fields the client actually requests. For the README query (`user(name: "Alice")` fetching `accounts` with `balance` and `available`, without `transactions`), 10 SQL queries hit PostgreSQL: 1 query for `users`, 1 query for `accounts`, and 2 SQL queries per account (`balance` and `available`, `4 × 2 = 8` queries). `monthlyStats` is not implemented; it would be another `@ResolveField` on `User` running one aggregate SQL query per user. If `transactions` were requested across many accounts, this pattern would cause an N+1 query problem, which would be solved by batching lookups per parent ID using `DataLoader`.
+Each nested field (`User.accounts`, `Account.transactions`, `Account.balance`, and `Account.available`) is implemented as a separate `@ResolveField` method so queries only execute database calls for fields the client actually requests. For the README query (`user(name: "Alice")` fetching `accounts` with `balance` and `available`, without `transactions`), 10 SQL queries hit PostgreSQL (verified by enabling Prisma query logging): 1 query for `users`, 1 query for `accounts`, and 2 SQL queries per account (`balance` and `available`, `4 × 2 = 8` queries). Initially, this executed 14 queries because `available` called `balance` internally and recalculated `COMPLETED` rows twice; combining both into a single SQL query for `available` reduced it to 10. `monthlyStats` is not implemented; it would be another `@ResolveField` on `User` running one aggregate SQL query per user. If `transactions` were requested across many accounts, this pattern would cause an N+1 query problem, which would be solved by batching lookups per parent ID using `DataLoader`.
+
 
 ## Database initialization
 
