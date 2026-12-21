@@ -38,6 +38,7 @@ model Transaction {
   accountTo     Account?          @relation("to", fields: [accountToId], references: [id], onDelete: Restrict)
   parent        Transaction?      @relation("parent", fields: [parentId], references: [id], onDelete: Restrict)
   children      Transaction[]     @relation("parent")
+  idempotencyKey String? @unique @map("idempotency_key")
 
   @@index([accountFromId])
   @@index([accountToId])
