@@ -59,9 +59,11 @@ In chain `#4` (`HELD 45.67`) → `#5` (`COMPLETED 45.67`), `#5` is the settled c
 
 ## Monthly stats
 
-Chosen: Planned design — monthly aggregation in UTC per currency, excluding internal own-account transfers and netting refunds against their original direction.
 
-**Planned Design:** Months would be bucketed using `DATE_TRUNC('month', created_at AT TIME ZONE 'UTC')` so boundaries remain consistent across time zones and match the `TIMESTAMPTZ` timestamps stored in UTC. Only `COMPLETED` transactions would be included. Incoming external deposits and payments from other users count as income, while outgoing withdrawals and payments to other users count as expense; transfers between accounts owned by the same user (`user_id` identical on both accounts) would be excluded from personal income/expense totals to avoid double-counting. Refunds (`parent_id` pointing to a `COMPLETED` transaction in reverse) would subtract from the original category rather than inflating both income and expense. Stats would be grouped strictly per currency without cross-currency conversion.
+Chosen: Monthly aggregation in UTC grouped by `(month, accountId)` using `UNION ALL` over `COMPLETED` transactions, serialized via the custom `Decimal` scalar.
+
+Months are formatted in UTC (`to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM')`) so month boundaries match the `TIMESTAMPTZ` timestamps stored in UTC. Only `COMPLETED` transactions are included (`HELD` and `FAILED` rows are excluded). Although the task's base query omits `accountId`, I added `accountId` as an extra field and grouped by `(month, accountId)` because aggregating at the user level would mix different currencies (USD, EUR, GBP) and count internal own-account transfers (such as `#6: 101 → 102`) as both income and expense; the client can resolve each row's currency from `User.accounts` via `accountId`. Using `UNION ALL`, outgoing rows (`account_from`) contribute to `expense` and incoming rows (`account_to`) contribute to `income`, matching per-account bank statements. Refunds (`parent_id` pointing to a `COMPLETED` transaction in reverse) are counted as regular `income` rather than subtracting from prior-month expenses. Accounts or months with zero `COMPLETED` transactions (such as Alice's account `104` in GBP) are omitted from the grouped result, and monetary totals return as 2-decimal strings via the `Decimal` scalar to preserve precision and match `Transaction.amount`.
+
 
 ## Mutations and concurrency
 
@@ -71,11 +73,9 @@ Chosen: Planned design — database-level row locking (`SELECT ... FOR UPDATE`) 
 
 ## Nested data in GraphQL
 
-
 Chosen: Field-level lazy loading via `@ResolveField` on `User` and `Account`.
 
-Each nested field (`User.accounts`, `Account.transactions`, `Account.balance`, and `Account.available`) is implemented as a separate `@ResolveField` method so queries only execute database calls for fields the client actually requests. For the README query (`user(name: "Alice")` fetching `accounts` with `balance` and `available`, without `transactions`), 10 SQL queries hit PostgreSQL (verified by enabling Prisma query logging): 1 query for `users`, 1 query for `accounts`, and 2 SQL queries per account (`balance` and `available`, `4 × 2 = 8` queries). Initially, this executed 14 queries because `available` called `balance` internally and recalculated `COMPLETED` rows twice; combining both into a single SQL query for `available` reduced it to 10. `monthlyStats` is not implemented; it would be another `@ResolveField` on `User` running one aggregate SQL query per user. If `transactions` were requested across many accounts, this pattern would cause an N+1 query problem, which would be solved by batching lookups per parent ID using `DataLoader`.
-
+Each nested field (`User.accounts`, `User.monthlyStats`, `Account.transactions`, `Account.balance`, and `Account.available`) is implemented as a separate `@ResolveField` method so queries only execute database calls for fields the client actually requests. For the README query (`user(name: "Alice")` fetching `accounts` with `balance` and `available`, without `transactions` or `monthlyStats`), 10 SQL queries hit PostgreSQL (verified by enabling Prisma query logging): 1 query for `users`, 1 query for `accounts`, and 2 SQL queries per account (`balance` and `available`, `4 × 2 = 8` queries). Initially, this executed 14 queries because `available` called `balance` internally and recalculated `COMPLETED` rows twice; combining both into a single SQL query for `available` reduced it to 10. Requesting `monthlyStats` adds 1 aggregate SQL query per user. If `transactions` were requested across many accounts, this pattern would cause an N+1 query problem, which would be solved by batching lookups per parent ID using `DataLoader`.
 
 ## Database initialization
 
