@@ -59,11 +59,9 @@ In chain `#4` (`HELD 45.67`) → `#5` (`COMPLETED 45.67`), `#5` is the settled c
 
 ## Monthly stats
 
-
 Chosen: Monthly aggregation in UTC grouped by `(month, accountId)` using `UNION ALL` over `COMPLETED` transactions, serialized via the custom `Decimal` scalar.
 
 Months are formatted in UTC (`to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM')`) so month boundaries match the `TIMESTAMPTZ` timestamps stored in UTC. Only `COMPLETED` transactions are included (`HELD` and `FAILED` rows are excluded). Although the task's base query omits `accountId`, I added `accountId` as an extra field and grouped by `(month, accountId)` because aggregating at the user level would mix different currencies (USD, EUR, GBP) and count internal own-account transfers (such as `#6: 101 → 102`) as both income and expense; the client can resolve each row's currency from `User.accounts` via `accountId`. Using `UNION ALL`, outgoing rows (`account_from`) contribute to `expense` and incoming rows (`account_to`) contribute to `income`, matching per-account bank statements. Refunds (`parent_id` pointing to a `COMPLETED` transaction in reverse) are counted as regular `income` rather than subtracting from prior-month expenses. Accounts or months with zero `COMPLETED` transactions (such as Alice's account `104` in GBP) are omitted from the grouped result, and monetary totals return as 2-decimal strings via the `Decimal` scalar to preserve precision and match `Transaction.amount`.
-
 
 ## Mutations and concurrency
 
@@ -82,6 +80,8 @@ Each nested field (`User.accounts`, `User.monthlyStats`, `Account.transactions`,
 Chosen: Migrations currently run on container startup before the Node.js process starts; for multi-replica deployments, a dedicated one-shot `migrate` service (`service_completed_successfully`) is the proper design, which was deferred due to time constraints.
 
 Currently, Prisma migrations execute during container startup prior to launching the NestJS server (`prisma migrate deploy`). When two app replicas start simultaneously against an unmigrated database, both attempt to acquire PostgreSQL's advisory lock. While Prisma's advisory lock serializes execution so only one applies the SQL, the second replica waits up to Prisma's default 10-second advisory lock timeout and fails with an error if the migration takes longer. To guarantee migrations run strictly once before traffic arrives, `docker-compose.yml` should define a separate one-shot `migrate` service that runs `npx prisma migrate deploy` and exits, with both `app` replicas waiting on `depends_on: { migrate: { condition: service_completed_successfully } }`.
+
+**Verification with 2 Replicas:** When starting two replicas (`wallet-app-1` and `wallet-app-2`) against a clean database via `make up`, `app-2` acquired the PostgreSQL advisory lock first and applied all 7 migrations, while `app-1` waited on the lock and then logged `No pending migrations to apply` before both started at the same second. Stopping `wallet-app-1` (`docker stop wallet-app-1`) confirmed that `nginx` automatically routed GraphQL requests to `wallet-app-2` with zero downtime.
 
 ## Dockerfile
 
