@@ -7,6 +7,7 @@ import { PrismaModule } from './prisma/prisma.module.js';
 import { UsersModule } from './users/users.module.js';
 import { AccountsModule } from './accounts/accounts.module.js';
 import { DecimalScalar } from './common/decimal.scalar.js';
+import { TransactionsModule } from './transactions/transactions.module.js';
 
 @Module({
   imports: [
@@ -20,6 +21,7 @@ import { DecimalScalar } from './common/decimal.scalar.js';
     UsersModule,
     AccountsModule,
     DecimalScalar,
+    TransactionsModule,
   ],
   providers: [AppResolver],
 })
