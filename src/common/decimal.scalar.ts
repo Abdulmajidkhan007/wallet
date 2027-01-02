@@ -24,11 +24,7 @@ export class DecimalScalar implements CustomScalar<string, Prisma.Decimal> {
   }
 
   parseLiteral(ast: ValueNode): Prisma.Decimal {
-    if (
-      ast.kind === Kind.STRING ||
-      ast.kind === Kind.INT ||
-      ast.kind === Kind.FLOAT
-    ) {
+    if (ast.kind === Kind.STRING || ast.kind === Kind.INT || ast.kind === Kind.FLOAT) {
       return new Prisma.Decimal(ast.value);
     }
     throw new Error('Decimal literal must be a string or number');

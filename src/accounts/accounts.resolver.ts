@@ -20,9 +20,7 @@ export class AccountsResolver {
 
   @ResolveField(() => Prisma.Decimal)
   async balance(@Parent() account: Account): Promise<Prisma.Decimal> {
-    const result = await this.prisma.$queryRaw<
-      Array<{ balance: Prisma.Decimal | null }>
-    >`
+    const result = await this.prisma.$queryRaw<Array<{ balance: Prisma.Decimal | null }>>`
       SELECT COALESCE(SUM(
         CASE
           WHEN account_to = ${account.id} THEN amount
@@ -38,9 +36,7 @@ export class AccountsResolver {
   }
   @ResolveField(() => Prisma.Decimal)
   async available(@Parent() account: Account): Promise<Prisma.Decimal> {
-    const result = await this.prisma.$queryRaw<
-      Array<{ available: Prisma.Decimal | null }>
-    >`
+    const result = await this.prisma.$queryRaw<Array<{ available: Prisma.Decimal | null }>>`
       SELECT COALESCE(SUM(
         CASE
           WHEN t.status = 'COMPLETED' AND t.account_to = ${account.id} THEN t.amount

@@ -13,11 +13,7 @@ export class TransactionsResolver {
     @Args('amount', { type: () => Prisma.Decimal }) amount: Prisma.Decimal,
     @Args('idempotencyKey') idempotencyKey: string,
   ) {
-    return this.transactionsService.deposit(
-      accountToId,
-      amount,
-      idempotencyKey,
-    );
+    return this.transactionsService.deposit(accountToId, amount, idempotencyKey);
   }
 
   @Mutation(() => Transaction)
@@ -26,11 +22,7 @@ export class TransactionsResolver {
     @Args('amount', { type: () => Prisma.Decimal }) amount: Prisma.Decimal,
     @Args('idempotencyKey') idempotencyKey: string,
   ) {
-    return this.transactionsService.withdraw(
-      accountFromId,
-      amount,
-      idempotencyKey,
-    );
+    return this.transactionsService.withdraw(accountFromId, amount, idempotencyKey);
   }
 
   @Mutation(() => Transaction)
@@ -40,11 +32,6 @@ export class TransactionsResolver {
     @Args('amount', { type: () => Prisma.Decimal }) amount: Prisma.Decimal,
     @Args('idempotencyKey') idempotencyKey: string,
   ) {
-    return this.transactionsService.transfer(
-      accountFromId,
-      accountToId,
-      amount,
-      idempotencyKey,
-    );
+    return this.transactionsService.transfer(accountFromId, accountToId, amount, idempotencyKey);
   }
 }
