@@ -68,18 +68,17 @@ export class TransactionsService {
         if (accountFromId !== null) {
           const available = await this.getAvailableBalance(tx, accountFromId);
           if (available.lessThan(amount)) throw new Error('Insufficient funds');
-
-          return await tx.transaction.create({
-            data: { accountFromId, accountToId, amount, status: TransactionStatus.COMPLETED, createdAt: new Date(), idempotencyKey },
-          });
         }
+        return await tx.transaction.create({
+          data: { accountFromId, accountToId, amount, status: TransactionStatus.COMPLETED, createdAt: new Date(), idempotencyKey },
+        });
       });
     } catch (e) {
       if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002' && idempotencyKey) {
         const existing = await this.prisma.transaction.findUnique({ where: { idempotencyKey } });
         if (existing) return this.validateAndReturnExisting(existing, accountFromId, accountToId, amount);
-        throw e;
       }
+      throw e;
     }
   }
   private validateAndReturnExisting<T extends { accountFromId: number | null; accountToId: number | null; amount: Prisma.Decimal }>(
